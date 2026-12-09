@@ -1,0 +1,99 @@
+
+import os
+import tempfile
+import logging
+from pathlib import Path
+
+from pydub import AudioSegment
+from telegram import Update
+from telegram.ext import (
+    Application,
+    CommandHandler,
+    MessageHandler,
+    ContextTypes,
+    filters,
+)
+
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger(__name__)
+
+TOKEN = os.getenv("BOT_TOKEN")
+CLIP_LENGTH = 30_000  # 30 seconds
+
+
+async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await update.message.reply_text(
+        "سلام! 🎧 فایل ریمیکس رو بفرست تا یک دمو ۳۰ ثانیه‌ای برات بسازم."
+    )
+
+
+async def process_audio(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    message = update.message
+    media = message.audio or message.document
+
+    if not media:
+        return
+
+    filename = getattr(media, "file_name", None) or "remix.mp3"
+
+    await message.reply_text("🎧 دریافت شد! دارم بهترین بخش رو پیدا می‌کنم...")
+
+    try:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            input_path = Path(temp_dir) / filename
+            output_path = Path(temp_dir) / "demo.mp3"
+
+            telegram_file = await context.bot.get_file(media.file_id)
+            await telegram_file.download_to_drive(custom_path=str(input_path))
+
+            audio = AudioSegment.from_file(str(input_path))
+
+            if len(audio) < CLIP_LENGTH:
+                await message.reply_text("مدت آهنگ باید حداقل ۳۰ ثانیه باشه.")
+                return
+
+            best_start = 0
+            best_rms = -1
+
+            for start in range(0, len(audio) - CLIP_LENGTH + 1, 1000):
+                section = audio[start:start + CLIP_LENGTH]
+
+                if section.rms > best_rms:
+                    best_rms = section.rms
+                    best_start = start
+
+            demo = audio[best_start:best_start + CLIP_LENGTH]
+            demo.export(str(output_path), format="mp3", bitrate="192k")
+
+            await message.reply_audio(
+                audio=open(output_path, "rb"),
+                title="Remix Demo - 30 Seconds",
+                caption="🎵 دمو آماده شد! گوش کن و بررسی کن."
+            )
+
+    except Exception:
+        logger.exception("Audio processing failed")
+        await message.reply_text(
+            "مشکلی در پردازش فایل پیش اومد. لطفاً یک فایل صوتی دیگه امتحان کن."
+        )
+
+
+def main():
+    if not TOKEN:
+        raise RuntimeError("BOT_TOKEN environment variable is missing")
+
+    app = Application.builder().token(TOKEN).build()
+
+    app.add_handler(CommandHandler("start", start))
+    app.add_handler(
+        MessageHandler(
+            filters.AUDIO | filters.Document.ALL,
+            process_audio
+        )
+    )
+
+    app.run_polling()
+
+
+if __name__ == "__main__":
+    main()
